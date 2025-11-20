@@ -1,0 +1,23 @@
+# AutoCAD files
+*.dwg
+*.bak
+*.sv$
+*.dwl
+*.dwl2
+
+# Backup files
+*~
+*.tmp
+*.temp
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+.vscode/
+*.swp
+*.swo
+
+# Logs
+*.log
