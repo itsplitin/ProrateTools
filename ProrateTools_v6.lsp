@@ -24,6 +24,11 @@
 
 ;; ------------------ Utility Functions -----------------------
 
+(defun my-round (n)
+  ;; Custom round function for AutoLISP compatibility
+  (fix (+ n (if (minusp n) -0.5 0.5)))
+)
+
 (defun dms->deg (d m s)
   (+ d (/ m 60.0) (/ s 3600.0))
 )
@@ -32,7 +37,7 @@
   (setq ang (abs ang))
   (setq d (fix ang))
   (setq m (fix (* (- ang d) 60)))
-  (setq s (round (* (- (* (- ang d) 60) m) 60)))
+  (setq s (my-round (* (- (* (- ang d) 60) m) 60)))
   (if (= s 60) (progn (setq s 0) (setq m (1+ m))))
   (if (= m 60) (progn (setq m 0) (setq d (1+ d))))
   (list d m s)
@@ -60,6 +65,37 @@
 
 (defun str->real (s)
   (if (and s (/= s "")) (atof s) nil)
+)
+
+;; ------------------ ANGLE UTILITIES -------------------------
+
+(defun angle-on-arc (cen pt)
+  ;; Returns angle (radians) from center to point
+  (angle cen pt)
+)
+
+(defun normalize-angle (ang)
+  ;; Normalize angle to 0-2pi range
+  (setq ang (rem ang (* 2.0 pi)))
+  (if (< ang 0.0) (setq ang (+ ang (* 2.0 pi))))
+  ang
+)
+
+(defun ccw-from-to (ang1 ang2)
+  ;; Returns CCW delta from ang1 to ang2 (radians, 0-2pi)
+  (setq ang1 (normalize-angle ang1))
+  (setq ang2 (normalize-angle ang2))
+  (setq delta (- ang2 ang1))
+  (if (< delta 0.0) (setq delta (+ delta (* 2.0 pi))))
+  delta
+)
+
+(defun determine-arc-direction (cen startAng pt2)
+  ;; Returns 1 for CCW, -1 for CW
+  ;; Based on whether pt2 is CCW or CW from startAng
+  (setq ang2 (angle-on-arc cen pt2))
+  (setq ccwDelta (ccw-from-to startAng ang2))
+  (if (< ccwDelta pi) 1 -1)  ;; if less than 180°, it's CCW
 )
 
 ;; ------------------ ARC GEOMETRY FUNCTION -------------------
@@ -142,7 +178,8 @@
                      segStr seg segdeg prorated dmslist d m s
                      segList keepGoing i
                      arcData cen radArc sa ea
-                     drawMode oldLayer curAng deltaRad p1 p2 newAng)
+                     drawMode oldLayer curAng deltaRad p1 p2 newAng
+                     pickPt1 pickPt2 direction)
 
   (prompt "\n=== CURVE PRORATION ===")
 
@@ -292,8 +329,35 @@
             (command "._LAYER" "M" "PRORATED" "")
           )
           (setvar "CLAYER" "PRORATED")
-          ;; use base arc's start angle as starting direction
-          (setq curAng sa)
+
+          ;; Get start point and direction from user
+          (prompt "\nPick first point on/near arc (where to start drawing): ")
+          (setq pickPt1 (getpoint))
+          (if pickPt1
+            (progn
+              (prompt "\nPick second point on/near arc (which way to go): ")
+              (setq pickPt2 (getpoint))
+              (if pickPt2
+                (progn
+                  ;; Calculate starting angle from first pick
+                  (setq curAng (angle-on-arc cen pickPt1))
+                  ;; Determine direction: 1=CCW, -1=CW
+                  (setq direction (determine-arc-direction cen curAng pickPt2))
+                  (prompt (strcat "\nDirection: " (if (= direction 1) "CCW" "CW")))
+                )
+                (progn
+                  (prompt "\nSecond point not selected, using arc start and CCW.")
+                  (setq curAng sa)
+                  (setq direction 1)
+                )
+              )
+            )
+            (progn
+              (prompt "\nFirst point not selected, using arc start and CCW.")
+              (setq curAng sa)
+              (setq direction 1)
+            )
+          )
         )
       )
     )
@@ -333,15 +397,16 @@
 
     (if (and arcData (= drawMode "Yes"))
       (progn
-        ;; starting and ending points on base circle
+        ;; Calculate the delta angle in radians and apply direction
         (setq deltaRad (* pi (/ prorated 180.0)))
+        (setq deltaRad (* deltaRad direction))  ;; Apply direction (1=CCW, -1=CW)
+        ;; Starting point on base circle
         (setq p1 (polar cen curAng radArc))
-        (setq newAng (+ curAng deltaRad))
-        (setq p2 (polar cen newAng radArc))
-        ;; draw arc with center, start, end (CCW)
-        (command "_.ARC" "_C" cen p1 p2)
-        ;; advance start angle for next segment
-        (setq curAng newAng)
+        ;; Draw arc with center, start point, and included angle
+        ;; Angle must be in degrees, positive=CCW, negative=CW
+        (command "_.ARC" "_C" cen p1 "_A" (* prorated direction))
+        ;; Advance start angle for next segment
+        (setq curAng (+ curAng deltaRad))
       )
     )
 
@@ -364,7 +429,8 @@
 (defun c:PRORATEL (/ recdist measdist ratio
                      segList segStr seg keepGoing segpro i
                      mMode geom baseStart baseEnd drawMode
-                     oldLayer dirAng curPt endPt)
+                     oldLayer dirAng curPt endPt
+                     pickPt1 pickPt2 dist1 dist2)
 
   (prompt "\n=== LINE PRORATION ===")
 
@@ -456,8 +522,41 @@
             (command "._LAYER" "M" "PRORATED" "")
           )
           (setvar "CLAYER" "PRORATED")
-          (setq dirAng (angle baseStart baseEnd))
-          (setq curPt  baseStart)
+
+          ;; Get start point and direction from user
+          (prompt "\nPick first point on/near line (where to start drawing): ")
+          (setq pickPt1 (getpoint))
+          (if pickPt1
+            (progn
+              (prompt "\nPick second point on/near line (which way to go): ")
+              (setq pickPt2 (getpoint))
+              (if pickPt2
+                (progn
+                  ;; Determine which end is closer to first pick
+                  (setq dist1 (distance pickPt1 baseStart))
+                  (setq dist2 (distance pickPt1 baseEnd))
+                  ;; Set starting point to closest endpoint
+                  (if (< dist1 dist2)
+                    (setq curPt baseStart)
+                    (setq curPt baseEnd)
+                  )
+                  ;; Direction is from first pick toward second pick
+                  (setq dirAng (angle pickPt1 pickPt2))
+                  (prompt (strcat "\nStarting from: " (if (< dist1 dist2) "first end" "second end")))
+                )
+                (progn
+                  (prompt "\nSecond point not selected, using default direction.")
+                  (setq dirAng (angle baseStart baseEnd))
+                  (setq curPt baseStart)
+                )
+              )
+            )
+            (progn
+              (prompt "\nFirst point not selected, using default direction.")
+              (setq dirAng (angle baseStart baseEnd))
+              (setq curPt baseStart)
+            )
+          )
         )
       )
     )
